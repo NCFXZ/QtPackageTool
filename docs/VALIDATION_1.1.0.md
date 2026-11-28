@@ -1,6 +1,6 @@
 # Qt Package Tool 1.1.0 验收记录
 
-日期：2026-11-28。发布前的源码、真实工程及最终二进制验收均已完成。公开发布/下载读回在发布后补录到 main 的同名记录，版本标签保留发布前的冻结验收快照。
+日期：2026-11-28。源码、真实工程、最终二进制及公开发布/下载读回验收均已完成。版本标签保留发布前的冻结验收快照；本 main 记录补充发布后的结果。
 
 ## 冻结输入与环境
 
@@ -87,7 +87,17 @@ Windows Sandbox（Windows 11 Enterprise x64，10.0.26100）已完成九个用户
 
 组合验收显式区分两轮：核心主轮 `sandbox-20261128-223257-5aa6db` 保留 completed=false/末 UI 退出 1，前七步全部 0；独立最终 UI 轮 `sandbox-ui-20261128-230926-588a03` completed=true、两步均 0。合同 SHA 分别为 `e774baa9542ef61f34e555b568ce6b54667ffa9219d2124a11e443d364581e8e` 和 `06bcf9d7fe68239704a9e4228b4ec402c5c27cec99637d4b58744ca85d65d09a`。host validator 核对原结果摘要、全部输入和同一正式 manifest/source/EXE，严格组合通过，没有改写旧结果。证据为主轮 `results/validated-result.json` 及 `compiled-ui-visual-review.json`。
 
-本轮编译完成后的约 0.77 GiB 对象文件及临时安装器中间目录也已清除，保留可运行分发目录、正式三附件、编译报告与验收记录。GitHub 发布与匿名读回接下来单独核验。
+本轮编译后的约 0.77 GiB 对象文件/临时安装器，以及 1.98 GiB 早期失败重测的重复 payload 已清除。保留失败轮日志/脚本/合同、可运行分发目录、正式三附件、编译报告及成功验收的精确输入，未删除用户项目或正式 1.0.0 升级基线。所有 Sandbox 正常关闭，没有强制终止用户应用，也没有覆盖/卸载宿主既有 1.0.0。
+
+## 公开发布与在线读回
+
+- [GitHub v1.1.0](https://github.com/NCFXZ/QtPackageTool/releases/tag/v1.1.0) 已公开为正式 Latest；标签精确绑定测试源码提交 `358ec25de2f0e4498fd16b88e86c5bb74dd44736`
+- 上传清单中的全量安装包、文件清单及增量三个附件；发布前重新核对 clean commit、源输入摘要、正式字节、GitHub digest 和远端标签，没有覆盖其他 Release
+- 23:23 UTC 使用不带 Authorization 的独立连接核对 tag/latest 相同 Release ID（461931482），完整匿名下载三个附件；大小和 SHA-256 与上表及 GitHub digest 全部一致。`logs/release-1.1.0/anonymous-readback.json`
+- 最终分发目录的 QtNetwork/默认 Schannel TLS 1.3 在仅系统 PATH 下再次完整下载新公开全量和清单，摘要一致；`bundle-postpublish.txt`
+- 当前生产源码的更新服务实际读取公开信息：1.0.0 源码分发下载全量、带真实 1.0.0 清单/helper 的基线选择并下载增量、1.1.0 返回 current。两次下载均 ready 并由生产接口重验字节/摘要，未执行安装或改宿主设置；`production-updates.json`
+
+正式安装、离线受控升级/回滚和以上在线下载是分别验收的结果；不将生产源码服务检查表述为点击旧编译版的在线更新按钮。发布后只补充文档，正式源码、安装包及增量的摘要不变。
 
 ## 覆盖边界
 
