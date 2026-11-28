@@ -95,11 +95,13 @@ class IncrementalHandoffTests(unittest.TestCase):
         application_mutex, updater_mutex = MagicMock(), MagicMock()
         with (
             patch.object(bootstrap, "configure_logging"),
-            patch.object(bootstrap.win32event, "CreateMutex", return_value=application_mutex),
-            patch.object(bootstrap.win32event, "OpenMutex", return_value=updater_mutex),
+            patch("win32event.CreateMutex", return_value=application_mutex),
+            patch("win32event.OpenMutex", return_value=updater_mutex),
             patch("PyQt6.QtWidgets.QApplication") as application,
+            patch.object(bootstrap, "_show_update_in_progress") as feedback,
         ):
             self.assertEqual(bootstrap.run(), 0)
             application.assert_not_called()
+            feedback.assert_called_once()
         application_mutex.Close.assert_called_once()
         updater_mutex.Close.assert_called_once()

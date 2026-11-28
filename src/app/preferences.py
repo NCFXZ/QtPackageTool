@@ -15,6 +15,9 @@ CPU_COUNT = os.cpu_count() or 8
 AUTO_JOBS = 0
 # Automatic uses every CPU core; the fixed choices are powers of two up to the core count.
 JOB_CHOICES = (AUTO_JOBS, *(2 ** power for power in range(10) if 2 ** power <= CPU_COUNT))
+# Seconds without build output before the log reminds the user that the build is still running.
+IDLE_WARNING_CHOICES = (60, 120, 300, 600, 1800)
+DEFAULT_IDLE_WARNING = 120
 
 
 class AppPreferences(QObject):
@@ -40,6 +43,12 @@ class AppPreferences(QObject):
         except ValueError:
             jobs = AUTO_JOBS
         self.jobs = jobs if jobs in JOB_CHOICES else AUTO_JOBS
+        saved_idle = str(self._storage.value("build/idleWarning", DEFAULT_IDLE_WARNING))
+        try:
+            idle = int(saved_idle) if len(saved_idle) < 10 and saved_idle.isdecimal() else DEFAULT_IDLE_WARNING
+        except ValueError:
+            idle = DEFAULT_IDLE_WARNING
+        self.idle_warning = idle if idle in IDLE_WARNING_CHOICES else DEFAULT_IDLE_WARNING
         self.auto_download_updates = self._storage.value("updates/autoDownload", True, type=bool)
         if not self._install_language(self.language):
             self.language = "en"
@@ -74,8 +83,36 @@ class AppPreferences(QObject):
         return session if isinstance(session, dict) else {}
 
     def save_project_session(self, session: dict) -> None:
-        self._storage.setValue("project/session", json.dumps(session, ensure_ascii=False))
+        from deployment.reports import redact_metadata
+        self._storage.setValue("project/session", json.dumps(redact_metadata(session), ensure_ascii=False))
         self._storage.sync()
+
+    def verification_records(self) -> dict:
+        try:
+            value = self._storage.value("toolchains/verification", "{}", type=str)
+            data = json.loads(value) if len(value) <= 1024 * 1024 else {}
+        except (ValueError, RecursionError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save_verification(self, record: dict) -> None:
+        records = self.verification_records()
+        key = str(record.get("key", ""))
+        if not key:
+            return
+        previous = records.pop(key, {})
+        modules = dict(previous.get("modules", {})) if isinstance(previous, dict) else {}
+        for name, result in record.get("modules", {}).items():
+            if isinstance(result, dict):
+                modules[name] = {field: result[field] for field in ("compiled", "started", "error") if field in result}
+                modules[name]["tested_utc"] = record.get("tested_utc", "")
+        records[key] = {"key": key, "tested_utc": record.get("tested_utc", ""),
+                        "configuration": record.get("configuration", "Release"), "modules": modules}
+        records = dict(list(records.items())[-64:])
+        value = json.dumps(records, ensure_ascii=False)
+        if len(value) <= 1024 * 1024:
+            self._storage.setValue("toolchains/verification", value)
+            self._storage.sync()
 
     @property
     def build_jobs(self) -> int:
@@ -86,6 +123,12 @@ class AppPreferences(QObject):
         if jobs in JOB_CHOICES and jobs != self.jobs:
             self.jobs = jobs
             self._storage.setValue("build/jobs", jobs)
+            self._storage.sync()
+
+    def select_idle_warning(self, seconds: int) -> None:
+        if seconds in IDLE_WARNING_CHOICES and seconds != self.idle_warning:
+            self.idle_warning = seconds
+            self._storage.setValue("build/idleWarning", seconds)
             self._storage.sync()
 
     def toolchain_cache(self) -> dict:

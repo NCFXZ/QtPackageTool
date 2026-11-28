@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from PyQt6.QtCore import QSignalBlocker
-from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, StrongBodyLabel, SwitchButton, Theme, TitleLabel
+from qfluentwidgets import BodyLabel, CaptionLabel, StrongBodyLabel, Theme, TitleLabel
+from UI.ui_motion import ComboBox
 
-from app.preferences import AUTO_JOBS, CPU_COUNT, JOB_CHOICES, AppPreferences
+from app.preferences import (
+    AUTO_JOBS as AUTO_JOBS, CPU_COUNT as CPU_COUNT, IDLE_WARNING_CHOICES, JOB_CHOICES, AppPreferences,
+)
 from UI import ui_layout_settings as ls
 from UI import ui_icons as icons
 from UI.i18n import LocalizedPage
+from UI.ui_control_motion import ResponsiveSwitchButton
 
 
 THEMES = {"system": Theme.AUTO, "light": Theme.LIGHT, "dark": Theme.DARK}
@@ -68,10 +72,26 @@ class PreferencesUI(LocalizedPage):
             icons.PARALLEL_JOBS, self.localized(BodyLabel(self), "Parallel Jobs"), self.jobs_combo,
             caption=self.localized(CaptionLabel(self), "Compile commands that run at the same time"),
         )))
+        self.idle_warning_combo = ComboBox(self)
+        self.idle_warning_combo.setFixedSize(ls.ACTION_WIDTH, ls.CONTROL_HEIGHT)
+        for index, seconds in enumerate(IDLE_WARNING_CHOICES):
+            self.idle_warning_combo.addItem("", userData=seconds)
+            self.bind_text(
+                lambda text, i=index, m=seconds // 60: self.idle_warning_combo.setItemText(i, text.format(minutes=m)),
+                "{minutes} min",
+            )
+        self.idle_warning_combo.setCurrentIndex(self.idle_warning_combo.findData(preferences.idle_warning))
+        self.idle_warning_combo.currentIndexChanged.connect(
+            lambda _: preferences.select_idle_warning(self.idle_warning_combo.currentData())
+        )
+        layout.addWidget(ls.form_card(ls.form_row(
+            icons.IDLE_WARNING, self.localized(BodyLabel(self), "No-output Reminder"), self.idle_warning_combo,
+            caption=self.localized(CaptionLabel(self), "Note in the log when a build prints nothing for this long"),
+        )))
 
         layout.addSpacing(ls.SECTION_SPACING)
         layout.addWidget(self.localized(StrongBodyLabel(self), "Updates"))
-        self.auto_download_updates_switch = SwitchButton(self)
+        self.auto_download_updates_switch = ResponsiveSwitchButton(self)
         self.auto_download_updates_switch.setChecked(preferences.auto_download_updates)
         self.auto_download_updates_switch.checkedChanged.connect(preferences.select_auto_download_updates)
         preferences.auto_download_updates_changed.connect(self._sync_auto_download_updates)
@@ -83,6 +103,17 @@ class PreferencesUI(LocalizedPage):
             caption=self.localized(CaptionLabel(self), "Download new versions found at startup"),
         )))
         layout.addStretch(1)
+        self._fit_choices()
+
+    def _fit_choices(self) -> None:
+        ls.fit_action_width(self.language_combo, self.theme_combo, self.jobs_combo, self.idle_warning_combo)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if hasattr(self, "idle_warning_combo"):
+            from PyQt6.QtCore import QEvent
+            if event.type() in (QEvent.Type.LanguageChange, QEvent.Type.FontChange):
+                self._fit_choices()
 
     def _sync_language(self) -> None:
         with QSignalBlocker(self.language_combo):

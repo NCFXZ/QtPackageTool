@@ -71,7 +71,7 @@ def build_standalone(values: dict, jobs: int) -> None:
         "--noinclude-qt-plugins=mediaservice,printsupport,platformthemes",
         "--include-module=_ctypes",
         f"--user-package-configuration-file={ROOT / 'packaging' / 'nuitka-package.config.yml'}",
-        "--windows-console-mode=disable", "--output-filename=QtPackageTool.exe",
+        "--windows-console-mode=attach", "--output-filename=QtPackageTool.exe",
         f"--output-dir={DIST}", f"--report={DIST / 'compilation-report.xml'}",
         f"--windows-icon-from-ico={ROOT / 'resource' / 'images' / 'logo.ico'}",
         f"--company-name=NCFXZ", f"--product-name={values['APP_NAME']}",
@@ -163,13 +163,17 @@ def build_installer(values: dict, iscc: Path) -> Path:
 
 
 def main() -> None:
+    global DIST, STANDALONE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     parser.add_argument("--iscc", help="Path to Inno Setup's ISCC.exe")
     parser.add_argument("--no-installer", action="store_true", help="Build only the standalone application")
     parser.add_argument("--installer-only", action="store_true", help="Package an existing standalone build")
     parser.add_argument("--base-manifest", type=Path, help="Previous stable release's exact files manifest for a delta update")
+    parser.add_argument("--output-dir", type=Path, default=DIST, help="Separate candidate output directory")
     args = parser.parse_args()
+    DIST = args.output_dir.expanduser().resolve()
+    STANDALONE = DIST / "main.dist"
     if args.no_installer and args.installer_only:
         parser.error("--no-installer and --installer-only cannot be used together")
     values = metadata()
@@ -182,7 +186,7 @@ def main() -> None:
         if version_tuple(base["version"]) >= version_tuple(values["APP_VERSION"]):
             parser.error("--base-manifest must belong to an older stable release")
     source_digest = input_digest()
-    DIST.mkdir(exist_ok=True)
+    DIST.mkdir(parents=True, exist_ok=True)
     if not args.installer_only:
         build_standalone(values, max(1, args.jobs))
         write_manifest(STANDALONE, values["APP_VERSION"])

@@ -173,7 +173,7 @@ class UpdateButtonTests(unittest.TestCase):
         self.about.set_update_install_allowed(False)
         self.preferences.select_language("zh_CN")
         self.app.processEvents()
-        self.assertEqual(self.button.text(), "安装1.0.1")
+        self.assertEqual(self.button.text(), "安装 1.0.1")
         self.assertFalse(self.button.isEnabled())
         self._click()
         self.assertEqual(len(installed), 1)

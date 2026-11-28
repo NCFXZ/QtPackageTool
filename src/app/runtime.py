@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import __main__
 import os
 import sys
 from pathlib import Path
@@ -9,10 +8,7 @@ from loguru import logger
 
 from .metadata import APP_USER_MODEL_ID
 
-
-IS_COMPILED = bool(getattr(__main__, "__compiled__", False))
-APP_DIR = Path(__file__).parents[1] if IS_COMPILED else Path(__file__).parents[2]
-RESOURCE_DIR = APP_DIR / "resource"
+from app.paths import APP_DIR, RESOURCE_DIR as RESOURCE_DIR, IS_COMPILED
 
 
 def configure_windows_identity() -> None:
@@ -34,10 +30,17 @@ def configure_windows_identity() -> None:
 
 def configure_logging() -> None:
     logger.remove()
+    from deployment.reports import sanitize_text
+
+    def redact(record):
+        record["message"] = sanitize_text(record["message"])
+        return True
+
     options = {
         "level": "INFO",
         "format": "{time:YYYY-MM-DD HH:mm:ss} | {level} | {module}.{function}:{line} - {message}",
         "diagnose": False,
+        "filter": redact,
     }
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
@@ -61,4 +64,7 @@ def configure_logging() -> None:
 
 
 def exception_handler(exc_type, exc_value, exc_traceback) -> None:
-    logger.opt(exception=(exc_type, exc_value, exc_traceback)).error("Unhandled exception")
+    import traceback
+    from deployment.reports import sanitize_text
+    details = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+    logger.error(sanitize_text("Unhandled exception\n" + details))

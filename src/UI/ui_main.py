@@ -18,17 +18,18 @@ import os
 import sys
 
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QColor, QIcon, QPalette
+from PyQt6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import (
     DotInfoBadge,
     InfoBadgePosition,
     NavigationItemPosition,
+    isDarkTheme,
     setTheme,
     setThemeColor,
+    themeColor,
     FluentWindow,
 )
-from qframelesswindow.utils import getSystemAccentColor
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.runtime import RESOURCE_DIR
@@ -44,6 +45,32 @@ from UI.ui_preferences import PreferencesUI, THEMES
 
 # Without the back button, this lines the window icon up with the navigation icons.
 TITLE_BAR_LEFT = 14
+# Windows stores its accent as eight RGBA entries: Light3, Light2, Light1, Accent, Dark1, Dark2, Dark3 and one unused.
+ACCENT_PALETTE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"
+ACCENT_INDEX = 3
+ACCENT_DARK_1_INDEX = 4
+
+
+def system_accent_color(dark: bool) -> QColor:
+    """
+    The accent Windows Settings uses for buttons: the darker shade on light backgrounds and the
+    accent itself on dark ones, which QFluentWidgets lightens. The window-frame colour is not used
+    because it follows the title bar and taskbar settings instead.
+    """
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, ACCENT_PALETTE_KEY) as key:
+                palette, value_type = winreg.QueryValueEx(key, "AccentPalette")
+            offset = 4 * (ACCENT_INDEX if dark else ACCENT_DARK_1_INDEX)
+            if value_type == winreg.REG_BINARY and isinstance(palette, (bytes, bytearray)) and offset + 4 <= len(palette) <= 1024:
+                red, green, blue = palette[offset:offset + 3]
+                return QColor(red, green, blue)
+        except (OSError, TypeError, ValueError):
+            pass
+    role = getattr(QPalette.ColorRole, "Accent", None)
+    return QApplication.palette().color(role) if role is not None else QColor()
 
 
 class MainUI(FluentWindow):
@@ -59,8 +86,6 @@ class MainUI(FluentWindow):
         self.preferences = preferences if preferences is not None else AppPreferences(RESOURCE_DIR)
         self.preferences.theme_changed.connect(self.apply_theme)
         QApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
-        if sys.platform == "win32":
-            setThemeColor(getSystemAccentColor(), save=False)
         self.apply_theme(self.preferences.theme)
         self.setup_ui()
 
@@ -107,6 +132,15 @@ class MainUI(FluentWindow):
         self.navigationInterface.expand(useAni=False)
         self.stackedWidget.currentChanged.connect(self._clear_viewed_badge)
 
+    def switchTo(self, interface: QWidget) -> None:
+        # An interrupted entrance leaves its hidden page at an intermediate
+        # Y offset. Fluent adds its 76px entrance to the existing position, so
+        # returning to that page must start from its normal origin again.
+        if (isinstance(interface, QWidget) and self.stackedWidget.indexOf(interface) >= 0
+                and interface is not self.stackedWidget.currentWidget() and interface.isHidden()):
+            interface.move(interface.x(), 0)
+        super().switchTo(interface)
+
     def set_packaging_badge(self, level: str | None) -> None:
         """
         Mark the packaging item: "attension" while building, "success" or "error" until it is viewed.
@@ -144,6 +178,13 @@ class MainUI(FluentWindow):
             if scheme != Qt.ColorScheme.Unknown:
                 theme = "dark" if scheme == Qt.ColorScheme.Dark else "light"
         setTheme(THEMES[theme], save=False)
+        self.apply_accent_color()
+
+    def apply_accent_color(self) -> None:
+        """Follow the Windows accent for the current light or dark theme."""
+        color = system_accent_color(isDarkTheme())
+        if color.isValid() and color.rgb() != themeColor().rgb():
+            setThemeColor(color, save=False)
 
     def system_theme_changed(self, scheme: Qt.ColorScheme) -> None:
         if self.preferences.theme == "system":
@@ -151,6 +192,9 @@ class MainUI(FluentWindow):
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
+        # A new Windows accent colour reaches the window as a system palette change.
+        if event.type() == QEvent.Type.PaletteChange:
+            self.apply_accent_color()
         if event.type() == QEvent.Type.LanguageChange:
             for page, _, label, _ in self._navigation_labels:
                 item = self.navigationInterface.widget(page.objectName())

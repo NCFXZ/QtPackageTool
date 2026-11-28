@@ -8,14 +8,29 @@ import stat
 from pathlib import Path
 
 
+def is_safe_reparse_info(info) -> bool:
+    """Allow known non-redirecting data providers; unknown tags fail closed.
+
+    Tags are Windows SDK IO_REPARSE_TAG values. Cloud variants differ only
+    in bits 12-15; symlinks/junctions always carry the name-surrogate bit.
+    """
+    if stat.S_ISLNK(info.st_mode):
+        return False
+    tag = getattr(info, "st_reparse_tag", 0)
+    reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if not reparse and not tag:
+        return True
+    return not tag & 0x20000000 and (tag & 0xFFFF0FFF == 0x9000001A or tag in (0x9000001C, 0x80000017, 0x80000013))
+
+
 def entry_status(path: Path) -> os.stat_result | None:
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     # Windows name-surrogate reparse points redirect access, including junctions.
-    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
-        raise ValueError(f"Linked deployment path is not allowed: {path}")
+    if not is_safe_reparse_info(info):
+        raise ValueError(f"Linked or unsupported reparse deployment path is not allowed: {path}")
     return info
 
 
@@ -23,7 +38,7 @@ def deployment_path(root: Path, destination: str) -> Path:
     # The UI and dependency config use one leading slash for the package root.
     relative = Path(destination.removeprefix("/"))
     if not relative.parts or relative.anchor or any(
-        part.endswith((".", " ")) or re.search(r'[<>:"|?*]', part) or Path(part).is_reserved()
+        part.endswith((".", " ")) or re.search(r'[<>:"|?*\x00-\x1f]', part) or Path(part).is_reserved()
         for part in relative.parts
     ):
         raise ValueError(f"Invalid path inside the package: {destination}")
@@ -38,6 +53,23 @@ def deployment_path(root: Path, destination: str) -> Path:
     return target
 
 
+def source_file(path: Path) -> Path:
+    """Validate a regular source without resolving away a linked file or ancestor.
+
+    Explicit project references may point outside the project tree. They still
+    follow the same no-redirection rule as copied deployment resources.
+    """
+    path = path.absolute()
+    info = entry_status(path)
+    if info is None:
+        raise FileNotFoundError(f"Required source file not found: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Unsupported source file: {path}")
+    for parent in path.parents:
+        entry_status(parent)
+    return path.resolve(strict=True)
+
+
 def resource_source(entry: dict) -> Path:
     source, destination = entry.get("Source"), entry.get("Destination")
     if not source or not destination:
@@ -48,6 +80,8 @@ def resource_source(entry: dict) -> Path:
         raise FileNotFoundError(f"Required resource not found: {path}")
     if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
         raise ValueError(f"Unsupported resource type: {path}")
+    for parent in path.absolute().parents:
+        entry_status(parent)
     return path.resolve(strict=True)
 
 

@@ -783,6 +783,12 @@ internal static class Program
 
     static string AppPath(string relative) { return SafePath(AppDir, relative); }
 
+    static bool SafeDataReparseTag(uint tag)
+    {
+        return (tag & 0x20000000) == 0 &&
+            ((tag & 0xFFFF0FFF) == 0x9000001A || tag == 0x9000001C || tag == 0x80000017 || tag == 0x80000013);
+    }
+
     static void AssertNoLinks(string path)
     {
         string current = System.IO.Path.GetPathRoot(path);
@@ -799,7 +805,7 @@ internal static class Program
                 using (SafeFileHandle handle = CreateFile(current, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
                 {
                     AttributeTagInfo info;
-                    if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out info, 8) || (info.Tag & 0x20000000) != 0)
+                    if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out info, 8) || !SafeDataReparseTag(info.Tag))
                         throw new InvalidDataException("Linked update paths are not allowed: " + current);
                 }
             }

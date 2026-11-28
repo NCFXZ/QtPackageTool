@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .paths import deployment_path, entry_status
+from .paths import deployment_path, entry_status, source_file
 
 
 QML_SOURCE_SUFFIXES = {".qml", ".js", ".mjs"}
@@ -23,13 +23,14 @@ def read_resource_sources(project_dir: Path, collections: Iterable[str], check_c
     for entry in collections:
         check_cancelled()
         collection = project_dir / entry
-        if collection.suffix.casefold() != ".qrc" or not collection.is_file():
+        if collection.suffix.casefold() != ".qrc" or entry_status(collection) is None:
             continue
+        collection = source_file(collection)
         for file in ElementTree.parse(collection).findall("./qresource/file"):
             if file.text:
                 source = collection.parent / file.text.strip()
                 if source.suffix.casefold() in QML_SOURCE_SUFFIXES:
-                    sources.add(source.resolve())
+                    sources.add(source_file(source))
     return sources
 
 
@@ -37,7 +38,8 @@ def list_sources(
     project_dir: Path, output: Path, resource_sources: Iterable[Path], check_cancelled: Callable[[], None]
 ) -> list[Path]:
     """List the project's QML and script sources, leaving out generated packages and build trees."""
-    sources = set(resource_sources)
+    sources = {source_file(path) for path in resource_sources}
+    entry_status(project_dir)
     runtime_markers = ("Qt5Core.dll", "Qt5Cored.dll", "Qt6Core.dll", "Qt6Cored.dll")
     for folder, dirs, files in os.walk(project_dir):
         check_cancelled()
@@ -61,7 +63,7 @@ def list_sources(
         for name in files:
             path = directory / name
             if path.suffix.casefold() in QML_SOURCE_SUFFIXES:
-                sources.add(path)
+                sources.add(source_file(path))
     return sorted(sources)
 
 
@@ -83,8 +85,10 @@ def copy_sources(
         # Keep the relative layout and qmldir files so directory imports still resolve.
         base = Path(os.path.commonpath([file.parent for file in files]))
         qmldirs = {file.parent / "qmldir" for file in files}
-        for file in (*files, *(path for path in sorted(qmldirs) if path.is_file())):
+        companions = [source_file(path) for path in sorted(qmldirs) if entry_status(path) is not None]
+        for file in (*files, *companions):
             check_cancelled()
+            file = source_file(file)
             target = deployment_path(copy_root, f"{index}/{file.relative_to(base).as_posix()}")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
@@ -97,6 +101,7 @@ def scan_arguments(source_files: Iterable[Path], build_root: Path) -> list[str]:
         resource_tree = ElementTree.Element("RCC")
         resource = ElementTree.SubElement(resource_tree, "qresource")
         for index, path in enumerate(source_files):
+            path = source_file(path)
             ElementTree.SubElement(resource, "file", alias=f"{index}/{path.name}").text = path.as_posix()
         ElementTree.ElementTree(resource_tree).write(qrc, encoding="utf-8", xml_declaration=True)
     return ["-qrcFiles", str(qrc)]

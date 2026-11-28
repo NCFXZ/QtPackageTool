@@ -332,9 +332,17 @@ internal static class Locker { static int Main(string[] args) {
                     assert sha(install / file["path"]) == file["sha256"], file["path"]
                 assert not (install / "removed.txt").exists()
                 deadline = time.monotonic() + 10
-                while not (install / "fixture-started.txt").exists() and time.monotonic() < deadline:
+                marker = install / "fixture-started.txt"
+                started_version = None
+                while time.monotonic() < deadline:
+                    try:
+                        started_version = marker.read_text()
+                    except OSError:
+                        started_version = None
+                    if started_version == "1.0.1":
+                        break
                     time.sleep(0.05)
-                assert (install / "fixture-started.txt").read_text() == "1.0.1"
+                assert started_version == "1.0.1", started_version
             assert user_file.read_text() == "preserve unknown user file"
             assert extra.read_text() == "user folder"
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SETTINGS, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:

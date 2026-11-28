@@ -30,26 +30,39 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QEvent, QMimeData, QStringListModel, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
 from qfluentwidgets import (
-    ComboBox,
-    EditableComboBox,
     PushButton,
     LineEdit,
     SimpleCardWidget,
-    SmoothScrollArea,
     FluentIconBase,
     TitleLabel,
     StrongBodyLabel,
     BodyLabel,
     CaptionLabel,
-    SwitchButton,
-    TableWidget,
     isDarkTheme,
 )
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import UI.ui_layout_settings as ls
+from UI.ui_motion import ComboBox, EditableComboBox, SmoothScrollArea, TableWidget
+from build.options import BuildOptions
 from UI import ui_icons as icons
 from UI.i18n import LocalizedPage, tr
+from app.localization import error_text
+from UI.ui_build_options import DEPLOY, options_summary
+
+
+# (label, value, caption) for each choice; the caption explains the selected choice.
+PACKAGE_FORMATS = (
+    ("Folder", "folder", "Runs directly from the output folder"),
+    ("ZIP Archive", "zip", "The package folder compressed into one file"),
+    ("Installer", "inno", "Requires Inno Setup 6 or 7; the installer is created but not run"),
+)
+BUILD_FILE_CHOICES = (
+    ("Keep", "keep", "Temporary build files are kept after every build"),
+    ("Clean on Success", "success", "Removed after a successful build and kept after a failure"),
+    ("Always Clean", "always", "Removed after every build, including failed ones"),
+)
+ADVANCED_SUMMARY_ITEMS = 3
 
 
 def local_paths(mime: QMimeData) -> list[str]:
@@ -58,13 +71,13 @@ def local_paths(mime: QMimeData) -> list[str]:
     return paths if paths and len(paths) == len(urls) else []
 
 
-def project_file(mime: QMimeData) -> str:
+def project_file(mime: QMimeData, *, allow_executable: bool = False) -> str:
     """Return the dropped .pro or CMakeLists.txt file, if exactly one was dropped."""
     paths = local_paths(mime)
     if len(paths) != 1:
         return ""
     name = paths[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
-    return paths[0] if name.endswith(".pro") or name == "cmakelists.txt" else ""
+    return paths[0] if name.endswith(".pro") or name == "cmakelists.txt" or (allow_executable and name.endswith(".exe")) else ""
 
 
 def table_item(text: str) -> QTableWidgetItem:
@@ -160,6 +173,9 @@ class QtPackageSettingsUI(LocalizedPage):
         self._kit_scanning = False
         self._kit_placeholder = "Select a Qt kit"
         self._dependency_placeholder = "Select a Qt kit first"
+        self._action_column = []
+        self._project_kind = ""
+        self._advanced = (BuildOptions(), "")
         self.setup_ui()
         self.setAcceptDrops(True)
 
@@ -184,11 +200,13 @@ class QtPackageSettingsUI(LocalizedPage):
         layout.addSpacing(ls.SECTION_SPACING)
         layout.addWidget(self.localized(StrongBodyLabel(self), "Project"))
 
-        self.project_select_edit = self._path_edit("Select a .pro or CMakeLists.txt file")
+        # The project file decides the packaging mode: an .exe is deployed without building.
+        self.project_select_edit = self._path_edit("Select a .pro, CMakeLists.txt or .exe file")
         self.project_button = self._action(icons.BROWSE, "Browse...")
+        self.project_caption = self._caption()
         layout.addWidget(ls.form_card(self._form_row(
             icons.PROJECT, "Project Selection", self.project_select_edit, self.project_button,
-            caption="Only build trusted qmake or CMake projects",
+            caption=self.project_caption,
         )))
 
         self.output_path_edit = self._path_edit("Select an output folder")
@@ -198,29 +216,54 @@ class QtPackageSettingsUI(LocalizedPage):
             caption="One subfolder per package",
         )))
 
+        self.format_combo = self._combo(PACKAGE_FORMATS)
+        self.format_caption = self._caption()
+        layout.addWidget(ls.form_card(self._form_row(
+            icons.PACKAGE_FORMAT, "Package Format", self.format_combo, caption=self.format_caption,
+        )))
+
+        self.package_name_edit = LineEdit(self)
+        self.package_name_edit.setFixedSize(ls.FORM_FIELD_WIDTH, ls.CONTROL_HEIGHT)
+        self.package_name_edit.setClearButtonEnabled(True)
+        self.bind_text(self.package_name_edit.setPlaceholderText, "Name")
+        self.package_version_edit = LineEdit(self)
+        self.package_version_edit.setText("1.0.0")
+        self.bind_text(self.package_version_edit.setPlaceholderText, "Version")
+        self.package_details_card = ls.form_card(self._form_row(
+            icons.PACKAGE_DETAILS, "Name and Version", self.package_name_edit, self.package_version_edit,
+            caption="The name defaults to the program name",
+        ))
+        layout.addWidget(self.package_details_card)
+
         layout.addSpacing(ls.SECTION_SPACING)
         layout.addWidget(self.localized(StrongBodyLabel(self), "Build"))
 
         self.build_combo_box = ComboBox(self)
-        self.build_combo_box.setFixedSize(ls.ACTION_WIDTH, ls.CONTROL_HEIGHT)
         self.build_combo_box.addItem("Release", userData=True)
         self.build_combo_box.addItem("Debug", userData=False)
+        self.build_combo_box.addItem("RelWithDebInfo", userData="RelWithDebInfo")
+        self.build_combo_box.addItem("MinSizeRel", userData="MinSizeRel")
         layout.addWidget(ls.form_card(self._form_row(
             icons.BUILD_MODE, "Build Mode", self.build_combo_box
         )))
 
-        self.clean_switch = SwitchButton(self)
-        self.bind_text(self.clean_switch.setOnText, "On")
-        self.bind_text(self.clean_switch.setOffText, "Off")
+        self.build_files_combo = self._combo(BUILD_FILE_CHOICES)
+        self.build_files_caption = self._caption()
         layout.addWidget(ls.form_card(self._form_row(
-            icons.CLEAN_BUILD_FILES, "Auto-Clean Build Files", self.clean_switch,
-            caption="Only this build's temporary files",
+            icons.CLEAN_BUILD_FILES, "Build Files", self.build_files_combo, caption=self.build_files_caption,
+        )))
+
+        self.advanced_button = self._action(icons.EDIT_OPTIONS, "Edit...")
+        self.advanced_caption = self._caption()
+        layout.addWidget(ls.form_card(self._form_row(
+            icons.ADVANCED_OPTIONS, "Advanced Options", self.advanced_button, caption=self.advanced_caption,
         )))
 
         layout.addSpacing(ls.SECTION_SPACING)
         layout.addWidget(self.localized(StrongBodyLabel(self), "External Files & Dependencies"))
 
         self.external_table = self._table((65, 35), accept_drops=True)
+        self.external_table.itemChanged.connect(self._validate_external_paths)
         self.bind_text(self.external_table.setPlaceholderText, "Drop files or folders here, or use the buttons above")
         self.external_file_button = self._action(icons.ADD_EXTERNAL_FILE, "Select File")
         self.external_folder_button = self._action(icons.ADD_EXTERNAL_FOLDER, "Select Folder")
@@ -263,11 +306,92 @@ class QtPackageSettingsUI(LocalizedPage):
 
         layout.addStretch(1)
         self._set_table_headers()
+        self.format_combo.currentIndexChanged.connect(self._format_changed)
+        self.build_files_combo.currentIndexChanged.connect(self._refresh_captions)
+        self.set_project_kind("")
+        self.set_advanced_summary(BuildOptions(), "")
+        self._format_changed()
+        self._fit_action_column()
 
     def _action(self, icon: FluentIconBase, label: str) -> PushButton:
         button = self.localized(PushButton(icon, "", self), label)
-        button.setFixedSize(ls.ACTION_WIDTH, ls.CONTROL_HEIGHT)
+        self._action_column.append(button)
         return button
+
+    def _combo(self, choices: tuple[tuple[str, str, str], ...]) -> ComboBox:
+        combo = ComboBox(self)
+        for label, value, _ in choices:
+            combo.addItem(tr(label), userData=value)
+        self._action_column.append(combo)
+        return combo
+
+    def _caption(self) -> CaptionLabel:
+        return ls.ElidedCaptionLabel(self)
+
+    def _fit_action_column(self) -> None:
+        """Keep every button and short choice on the right of the cards in one column of equal width."""
+        ls.fit_action_width(*self._action_column, self.build_combo_box, followers=(self.package_version_edit,))
+
+    # Project-dependent texts
+
+    def set_project_kind(self, kind: str) -> None:
+        self._project_kind = kind
+        current = self.build_combo_box.currentText()
+        allowed = ("Release", "Debug") if kind == DEPLOY else ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
+        if tuple(self.build_combo_box.itemText(i) for i in range(self.build_combo_box.count())) != allowed:
+            from PyQt6.QtCore import QSignalBlocker
+            with QSignalBlocker(self.build_combo_box):
+                self.build_combo_box.clear()
+                for mode in allowed:
+                    self.build_combo_box.addItem(mode, userData=mode == "Release")
+                self.build_combo_box.setCurrentText(current if current in allowed else "Release")
+        self._refresh_captions()
+
+    def project_kind(self) -> str:
+        return self._project_kind
+
+    def set_advanced_summary(self, options: BuildOptions, kind: str) -> None:
+        self._advanced = (options, kind)
+        # Preserve a restored configuration's identity even though new EXE
+        # deployment choices only need Release and Debug runtime matching.
+        if kind == DEPLOY and options.configuration and self.build_combo_box.findText(options.configuration) < 0:
+            self.build_combo_box.addItem(options.configuration, userData=options.configuration != "Debug")
+        self._refresh_captions()
+
+    def package_format(self) -> str:
+        return self.format_combo.currentData()
+
+    def set_package_format(self, value: str) -> None:
+        self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(value)))
+
+    def build_files(self) -> tuple[bool, bool]:
+        """Whether to clean after a successful build and whether to keep the files of a failed one."""
+        choice = self.build_files_combo.currentData()
+        return choice != "keep", choice != "always"
+
+    def set_build_files(self, clean: bool, keep_failed: bool) -> None:
+        choice = "always" if clean and not keep_failed else "success" if clean else "keep"
+        self.build_files_combo.setCurrentIndex(self.build_files_combo.findData(choice))
+
+    def _format_changed(self) -> None:
+        self.package_details_card.setVisible(self.package_format() != "folder")
+        self._refresh_captions()
+
+    def _refresh_captions(self) -> None:
+        self.project_caption.setText(tr(
+            "The program is deployed without building" if self._project_kind == DEPLOY
+            else "Only build trusted qmake or CMake projects"
+        ))
+        for combo, caption, choices in (
+            (self.format_combo, self.format_caption, PACKAGE_FORMATS),
+            (self.build_files_combo, self.build_files_caption, BUILD_FILE_CHOICES),
+        ):
+            caption.setText(tr(next(text for _, value, text in choices if value == combo.currentData())))
+        options, kind = self._advanced
+        # Installer settings count only while the installer format is chosen.
+        output_format = self.package_format()
+        self.advanced_caption.setText(options_summary(options, kind, limit=ADVANCED_SUMMARY_ITEMS, output_format=output_format))
+        self.advanced_caption.setToolTip(options_summary(options, kind, output_format=output_format))
 
     def _path_edit(self, placeholder: str) -> LineEdit:
         edit = LineEdit(self)
@@ -279,11 +403,13 @@ class QtPackageSettingsUI(LocalizedPage):
         return edit
 
     def _form_row(
-        self, icon: FluentIconBase, title: str, *controls: QWidget, caption: str | None = None
+        self, icon: FluentIconBase, title: str, *controls: QWidget, caption: str | CaptionLabel | None = None
     ) -> QHBoxLayout:
+        """A card row; a caption given as a label is updated by the page instead of translated once."""
         heading = self.localized(BodyLabel(self), title)
-        description = self.localized(CaptionLabel(self), caption) if caption is not None else None
-        return ls.form_row(icon, heading, *controls, caption=description)
+        if isinstance(caption, str):
+            caption = self.localized(CaptionLabel(self), caption)
+        return ls.form_row(icon, heading, *controls, caption=caption)
 
     def _remove_action(self, table: QTableWidget) -> PushButton:
         """A remove button that is only enabled while the table has selected rows."""
@@ -342,6 +468,31 @@ class QtPackageSettingsUI(LocalizedPage):
             if (source := table.item(row, 0)) and (destination := table.item(row, 1))
         ]
 
+    def _validate_external_paths(self, changed=None) -> None:
+        from pathlib import Path
+        from build.paths import deployment_path, resource_source
+        from PyQt6.QtCore import QSignalBlocker
+        from PyQt6.QtGui import QBrush
+        root = Path(self.output_path_edit.text() or Path.cwd()).resolve()
+        seen = set()
+        with QSignalBlocker(self.external_table):
+            for row in range(self.external_table.rowCount()):
+                source, destination = self.external_table.item(row, 0), self.external_table.item(row, 1)
+                if source is None or destination is None:
+                    continue
+                error = ""
+                try:
+                    selected = resource_source({"Source": source.text(), "Destination": destination.text()})
+                    target = deployment_path(root, destination.text())
+                    key = os.path.normcase(str(target))
+                    if key in seen and selected.is_file():
+                        raise ValueError(tr("Another resource uses this destination."))
+                    seen.add(key)
+                except (OSError, ValueError) as exc:
+                    error = error_text(exc)
+                destination.setForeground(QBrush(QColor("#ff99a4" if isDarkTheme() else "#c42b1c")) if error else QBrush())
+                destination.setToolTip(error or destination.text())
+
     def add_dependency_row(self, dependency, debug: bool) -> bool:
         """Add a Qt dependency unless it is already listed."""
         if any(item.name == dependency.name for item in self.dependencies()):
@@ -384,7 +535,7 @@ class QtPackageSettingsUI(LocalizedPage):
         widget.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def dragEnterEvent(self, event) -> None:
-        if project_file(event.mimeData()):
+        if project_file(event.mimeData(), allow_executable=True):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -393,7 +544,7 @@ class QtPackageSettingsUI(LocalizedPage):
         self.dragEnterEvent(event)
 
     def dropEvent(self, event) -> None:
-        path = project_file(event.mimeData())
+        path = project_file(event.mimeData(), allow_executable=True)
         if path:
             event.acceptProposedAction()
             self.project_dropped.emit(path)
@@ -436,6 +587,11 @@ class QtPackageSettingsUI(LocalizedPage):
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.LanguageChange:
+            for combo, choices in ((self.format_combo, PACKAGE_FORMATS), (self.build_files_combo, BUILD_FILE_CHOICES)):
+                for index, (label, _, _) in enumerate(choices):
+                    combo.setItemText(index, tr(label))
+            self._refresh_captions()
+            self._fit_action_column()
             self._set_table_headers()
             self.set_kit_search_state(self._kit_scanning, self._kit_placeholder)
             self._update_dependency_placeholder()

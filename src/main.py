@@ -17,8 +17,10 @@
 
 import sys
 
-from app.bootstrap import run
-
-
 if __name__ == "__main__":
+    from app.cli import COMMANDS
+    if len(sys.argv) > 1 and (sys.argv[1] in COMMANDS or sys.argv[1] in ("--help", "-h")):
+        from app.cli import main
+        sys.exit(main())
+    from app.bootstrap import run
     sys.exit(run())

@@ -16,6 +16,7 @@
 
 import sys
 import os
+import shutil
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
@@ -25,7 +26,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QApplication,
 )
-from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor, QTextFormat
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -36,9 +37,11 @@ from qfluentwidgets import (
     TitleLabel,
     StrongBodyLabel,
     TextBrowser,
+    ThemeColor,
     ToolTipFilter,
     TransparentToolButton,
     VerticalSeparator,
+    qconfig,
 )
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -50,14 +53,17 @@ from UI.i18n import LocalizedPage, tr
 SUMMARY_FIELDS = (
     ("project", "Project"),
     ("kit", "Qt Kit"),
-    ("mode", "Build Mode"),
-    ("output", "Output Path"),
+    ("mode", "Packaging Mode"),
+    ("output", "Output"),
 )
+# Untranslated sources shown in front of a summary value: the packaging kind and the package format.
+SUMMARY_PREFIXES = {"mode": "kind", "output": "format"}
 
 
 class QtPackageProjectUI(LocalizedPage):
     notify = pyqtSignal(int, str)
     packaging_requested = pyqtSignal()
+    environment_check_requested = pyqtSignal()
 
     def __init__(self):
         """
@@ -82,7 +88,7 @@ class QtPackageProjectUI(LocalizedPage):
         summary_layout = QHBoxLayout(summary_card)
         summary_layout.setContentsMargins(ls.CARD_INSET, 0, ls.CARD_INSET, 0)
         summary_layout.setSpacing(ls.ICON_TEXT_SPACING)
-        self._summary = {key: "" for key, _ in SUMMARY_FIELDS}
+        self._summary = {key: "" for key in (*(key for key, _ in SUMMARY_FIELDS), *SUMMARY_PREFIXES.values())}
         self._summary_labels = {}
         for key, title in SUMMARY_FIELDS:
             column = QVBoxLayout()
@@ -96,6 +102,10 @@ class QtPackageProjectUI(LocalizedPage):
             summary_layout.addLayout(column, 1)
             self._summary_labels[key] = value
         self._refresh_summary()
+        # Missing values use the accent, so they follow theme and accent changes.
+        qconfig.themeChangedFinished.connect(self._refresh_summary)
+        qconfig.themeChangedFinished.connect(self._refresh_log_colors)
+        qconfig.themeColorChanged.connect(self._refresh_summary)
 
         # Package
         package_label = self.localized(StrongBodyLabel(self), "Packaging Progress")
@@ -147,6 +157,17 @@ class QtPackageProjectUI(LocalizedPage):
         self.package_terminal.textChanged.connect(self._update_log_actions)
         self._update_log_actions()
 
+        # The setup check answers "can I start?" without building, so it sits beside the start action.
+        self.check_button = self.localized(
+            PushButton(icons.CHECK_ENVIRONMENT, "", self), "Check Setup"
+        )
+        self.check_button.installEventFilter(ToolTipFilter(self.check_button))
+        self.bind_text(
+            self.check_button.setToolTip,
+            "Checks the kit, compiler, build tools, output folder and free space without building",
+        )
+        self.check_button.clicked.connect(self.environment_check_requested)
+
         # Start is the accented main action; stopping swaps in a plain button in the same place.
         self.package_start_button = self.localized(
             PrimaryPushButton(icons.START_PACKAGING, "", self), "Start Packaging"
@@ -159,11 +180,13 @@ class QtPackageProjectUI(LocalizedPage):
         )
         self.package_folder_button.setDisabled(True)
         self.set_packaging_action("Start Packaging")
+        ls.watch_action_fonts(self._sync_action_widths, self.check_button, self.package_start_button,
+                              self.package_stop_button, self.package_folder_button)
 
         package_layout.addLayout(header_row)
         package_layout.addWidget(self.package_terminal, 1)
         package_layout.addLayout(ls.centered_actions(
-            self.package_start_button, self.package_stop_button, self.package_folder_button
+            self.check_button, self.package_start_button, self.package_stop_button, self.package_folder_button
         ))
 
         # Main Layout
@@ -182,11 +205,15 @@ class QtPackageProjectUI(LocalizedPage):
     def _refresh_summary(self) -> None:
         for key, label in self._summary_labels.items():
             value = self._summary[key]
+            prefix = self._summary.get(SUMMARY_PREFIXES.get(key, ""), "")
+            if value and prefix:
+                value = f"{tr(prefix)} · {value}"
             label.setText(value or tr("Not selected"))
             if value:
                 label.setTextColor(light=ls.DEFAULT_TEXT_LIGHT, dark=ls.DEFAULT_TEXT_DARK)
             else:
-                label.setTextColor(light=ls.CAUTION_TEXT_LIGHT, dark=ls.CAUTION_TEXT_DARK)
+                accent = ThemeColor.PRIMARY.color()
+                label.setTextColor(light=accent, dark=accent)
 
     def _update_log_actions(self) -> None:
         has_log = not self.package_terminal.document().isEmpty()
@@ -204,11 +231,19 @@ class QtPackageProjectUI(LocalizedPage):
         if not path:
             return
         try:
-            Path(path).write_text(self.package_terminal.toPlainText() + "\n", encoding="utf-8")
+            full_log = getattr(self, "task_log_path", None)
+            if full_log and Path(full_log).is_file():
+                if Path(path).resolve() != Path(full_log).resolve():
+                    shutil.copyfile(full_log, path)
+            else:
+                Path(path).write_text(self.package_terminal.toPlainText() + "\n", encoding="utf-8")
         except OSError:
             self.notify.emit(0, tr("Could not save the log."))
             return
-        self.notify.emit(1, tr("Log saved."))
+        if getattr(self, "task_log_complete", True):
+            self.notify.emit(1, tr("Log saved."))
+        else:
+            self.notify.emit(-1, tr("The task log was incomplete; its available contents were exported."))
 
     def clear_log(self) -> None:
         self.package_terminal.clear()
@@ -234,8 +269,9 @@ class QtPackageProjectUI(LocalizedPage):
         width = max(
             ls.action_button_width(self.package_stop_button, actions),
             ls.action_button_width(self.package_folder_button),
+            ls.action_button_width(self.check_button),
         )
-        for button in (self.package_start_button, self.package_stop_button, self.package_folder_button):
+        for button in (self.check_button, self.package_start_button, self.package_stop_button, self.package_folder_button):
             button.setFixedSize(width, ls.CONTROL_HEIGHT)
 
     def set_packaging_progress(
@@ -269,11 +305,39 @@ class QtPackageProjectUI(LocalizedPage):
             cursor.insertBlock()
         style = QTextCharFormat()
         if color:
-            style.setForeground(QColor(color))
+            style.setForeground(self._log_color(color))
+            style.setProperty(QTextFormat.Property.UserProperty, color)
             style.setFontWeight(QFont.Weight.Bold)
         cursor.insertText(text.rstrip("\r\n"), style)
         self.package_terminal.setTextCursor(cursor)
         self.package_terminal.ensureCursorVisible()
+
+    @staticmethod
+    def _log_color(color: str) -> QColor:
+        from qfluentwidgets import isDarkTheme
+        colors = {"red": ("#c42b1c", "#ff99a4"), "orange": ("#9d5d00", "#ffc36a"),
+                  "green": ("#0f7b0f", "#6ccb5f")}
+        return QColor(colors[color][int(isDarkTheme())]) if color in colors else QColor(color)
+
+    def _refresh_log_colors(self) -> None:
+        block = self.package_terminal.document().begin()
+        changes = []
+        while block.isValid():
+            fragment = block.begin()
+            while not fragment.atEnd():
+                item = fragment.fragment()
+                color = item.charFormat().property(QTextFormat.Property.UserProperty)
+                if color:
+                    changes.append((item.position(), item.length(), color))
+                fragment += 1
+            block = block.next()
+        for start, length, color in changes:
+            cursor = QTextCursor(self.package_terminal.document())
+            cursor.setPosition(start)
+            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            style = cursor.charFormat()
+            style.setForeground(self._log_color(color))
+            cursor.setCharFormat(style)
 
 
 if __name__ == "__main__":

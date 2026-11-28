@@ -80,7 +80,7 @@ class AboutUI(LocalizedPage):
         self.update_check_button = self.update_panel.action_button
         self.update_panel.width_hint_changed.connect(self._sync_action_widths)
         version_row = QWidget(version_card)
-        version_row.setFixedHeight(ls.FORM_CARD_HEIGHT - 2 * ls.CARD_VERTICAL_INSET)
+        version_row.setMinimumHeight(ls.FORM_CARD_HEIGHT - 2 * ls.CARD_VERTICAL_INSET)
         version_row.setLayout(ls.form_row(
             icons.VERSION, self.localized(BodyLabel(self), "Version"), version_label, self.update_check_button,
             caption=release_label,
@@ -113,6 +113,7 @@ class AboutUI(LocalizedPage):
         )))
         layout.addStretch(1)
         self._sync_action_widths()
+        ls.watch_action_fonts(self._sync_action_widths, self.github_button, self.update_check_button)
 
     def _sync_action_widths(self) -> None:
         width = max(ls.action_button_width(self.github_button), self.update_panel.preferred_action_width())

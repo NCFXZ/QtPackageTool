@@ -24,6 +24,7 @@ from pathlib import Path
 
 MINGW = "mingw"
 MSVC = "msvc"
+CLANG_CL = "clang-cl"
 
 
 class _DescendingVersion:
@@ -54,16 +55,29 @@ class Toolchain:
     name: str = ""
     toolset: str = ""
     host: str = ""
+    executable: str = ""
+    flavor: str = ""
 
     @property
     def label(self) -> str:
         return self.name or self.directory.parent.name
 
     def matches(self, compiler: "Toolchain") -> bool:
-        if not self.arch or self.arch != compiler.arch or self.kind != compiler.kind:
+        if not self.arch or self.arch != compiler.arch:
             return False
-        if self.kind == MSVC:
+        if self.kind in (MSVC, CLANG_CL):
+            if compiler.kind not in (MSVC, CLANG_CL) or (self.kind == CLANG_CL and compiler.kind != CLANG_CL):
+                return False
+            kit_version, compiler_version = version_key(self.msvc), version_key(compiler.msvc)
+            if kit_version and compiler_version and (kit_version[0] < 19 or compiler_version[0] < 19):
+                return kit_version[0] == compiler_version[0] and compiler_version >= kit_version
             return bool(compiler.msvc) and version_key(compiler.msvc) >= version_key(self.msvc)
+        if self.kind != compiler.kind:
+            return False
+        # MSYS2's UCRT/MSVCRT and Clang runtimes are not interchangeable just
+        # because the target architecture or GCC version happens to match.
+        if compiler.flavor and self.flavor != compiler.flavor:
+            return False
         return not self.gcc or not compiler.gcc or self.gcc == compiler.gcc
 
 
@@ -77,6 +91,7 @@ def matching_compiler(kit: Toolchain, compilers: Iterable[Toolchain]) -> Toolcha
         (compiler for compiler in compilers if kit.matches(compiler)),
         key=lambda compiler: (
             bool(kit.gcc and compiler.gcc != kit.gcc),
+            compiler.kind != kit.kind,
             kit.kind == MINGW and not compiler.gcc,
             not any(compiler.directory.is_relative_to(location) for location in nearby_tools),
             _DescendingVersion(compiler.msvc),

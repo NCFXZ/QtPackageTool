@@ -6,12 +6,13 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from app.metadata import FILE_MANIFEST_NAME as MANIFEST_NAME, INSTALLER_NAME, REPOSITORY, UPDATER_NAME as HELPER_NAME
+from app.metadata import FILE_MANIFEST_NAME as MANIFEST_NAME, INSTALLER_NAME, REPOSITORY, UPDATER_NAME
 
 
 VERSION = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 CHECKSUM = re.compile(r"sha256:([a-fA-F0-9]{64})", re.ASCII)
 DOWNLOAD_HOSTS = {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+HELPER_NAME = UPDATER_NAME  # Compatibility export shared with the updater service.
 
 
 @dataclass(frozen=True)

@@ -4,8 +4,8 @@
 
 APP_NAME = "Qt Package Tool"
 APP_USER_MODEL_ID = "NCFXZ.QtPackageTool"
-APP_VERSION = "1.0.0"
-RELEASE_DATE = "2026/11/27"
+APP_VERSION = "1.1.0"
+RELEASE_DATE = "2026/11/28"
 REPOSITORY = "NCFXZ/QtPackageTool"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
 RELEASE_API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"

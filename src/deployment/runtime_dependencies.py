@@ -15,19 +15,18 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
-import stat
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import win32api
-from PyQt6.QtCore import QSettings
-
 from deployment.pe import read_pe_imports
+from deployment.qt_config import read_qt_paths
+from build.paths import is_safe_reparse_info
 
 
 def _is_reparse_link(path: Path) -> bool:
     info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+    return not is_safe_reparse_info(info)
 
 
 def validate_startup_libraries(
@@ -35,9 +34,14 @@ def validate_startup_libraries(
     check_cancelled: Callable[[], None],
     plugins: Iterable[Path] = (),
     libraries: Iterable[Path] = (),
+    *,
+    package_root: Path | None = None,
 ) -> None:
     """Check load-time imports using the package and Windows system folders."""
     package = executable.parent.resolve()
+    boundary = Path(package_root).resolve() if package_root is not None else package
+    if not package.is_relative_to(boundary):
+        raise ValueError("Executable directory is outside the package.")
     machine, imports = read_pe_imports(executable)
     windows = Path(win32api.GetWindowsDirectory())
     system = windows / "System32"
@@ -51,6 +55,8 @@ def validate_startup_libraries(
     for kind, binaries in (("QML plugin", plugins), ("Qt dependency", libraries)):
         for binary in binaries:
             check_cancelled()
+            if _is_reparse_link(binary) or not binary.resolve().is_relative_to(boundary):
+                raise ValueError(f"{kind} points outside the package: {binary}")
             if binary in seen:
                 continue
             actual_machine, imports = read_pe_imports(binary)
@@ -75,7 +81,7 @@ def validate_startup_libraries(
                 continue
             seen.add(local)
             if local.is_file():
-                if not local.resolve().is_relative_to(package):
+                if not local.resolve().is_relative_to(boundary):
                     raise ValueError(f"Imported library points outside the package: {name}")
                 actual_machine, local_imports = read_pe_imports(local)
                 if actual_machine != machine:
@@ -96,25 +102,26 @@ def read_qml_modules(output: str) -> list[dict]:
     return [entry for entry in entries if entry.get("type") == "module" and entry.get("name")]
 
 
-def qml_runtime_dirs(package: Path, qt_major: int) -> list[Path]:
+def qml_runtime_dirs(package: Path, qt_major: int, *, package_root: Path | None = None) -> list[Path]:
     """Return application-local QML import paths in runtime search order."""
-    package_root = package.resolve()
-    prefix = package_root
-    imports = ["qml"]
-    filenames = (f"qt{qt_major}.conf", "qt.conf") if qt_major >= 6 else ("qt.conf",)
-    for filename in filenames:
-        config = package_root / filename
-        if not config.is_file():
-            continue
-        settings = QSettings(str(config), QSettings.Format.IniFormat)
-        prefix /= settings.value("Paths/Prefix", ".", type=str)
-        legacy = settings.value("Paths/Qml2Imports", "qml")
-        value = settings.value("Paths/QmlImports", legacy) if qt_major >= 6 else legacy
+    executable_dir = package.resolve()
+    boundary = Path(package_root).resolve() if package_root is not None else executable_dir
+    if not executable_dir.is_relative_to(boundary):
+        raise ValueError("Executable directory is outside the package.")
+    prefix = executable_dir
+    imports = ["imports" if qt_major <= 4 else "qml"]
+    paths = read_qt_paths(executable_dir, qt_major)
+    if paths:
+        configured_prefix = paths.get("prefix", ".")
+        if not isinstance(configured_prefix, str):
+            raise ValueError("Qt runtime prefix must be a single path.")
+        prefix /= configured_prefix
+        legacy = paths.get("imports", "imports") if qt_major <= 4 else paths.get("qml2imports", "qml")
+        value = paths.get("qmlimports", legacy) if qt_major >= 6 else legacy
         imports = value if isinstance(value, list) else [value]
-        break
 
-    directories = dict.fromkeys([package_root, *((prefix / entry).resolve() for entry in imports)])
-    return [path for path in directories if path.is_relative_to(package_root) and path.is_dir()]
+    directories = dict.fromkeys([executable_dir, *((prefix / entry).resolve() for entry in imports)])
+    return [path for path in directories if path.is_relative_to(boundary) and path.is_dir()]
 
 
 def check_qml_modules(

@@ -1,11 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Only the canonical manifest emitted by delta.encode_manifest establishes ownership.
 
+type
+  TManagedAttributeTagInfo = record
+    Attributes, Tag: LongWord;
+  end;
+
 var
   PreviousManaged, NextManaged: TStringList;
 
 function ManagedAttributes(const Name: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function ManagedCreateFile(const Name: String; Access, Share: LongWord; Security: THandle; Creation, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function ManagedGetTag(Handle: THandle; InfoClass: Integer; var Info: TManagedAttributeTagInfo; Size: LongWord): Boolean;
+  external 'GetFileInformationByHandleEx@kernel32.dll stdcall';
+function ManagedCloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function SafeDataReparseTag(Tag: LongWord): Boolean;
+begin
+  Result := ((Tag and $20000000) = 0) and
+    (((Tag and $FFFF0FFF) = $9000001A) or (Tag = $9000001C) or (Tag = $80000017) or (Tag = $80000013));
+end;
+
+function ManagedSafeReparse(const Name: String): Boolean;
+var
+  Handle: THandle;
+  Info: TManagedAttributeTagInfo;
+begin
+  Result := False;
+  Handle := ManagedCreateFile(Name, 0, 7, 0, 3, $02200000, 0);
+  if Handle = THandle(-1) then Exit;
+  try
+    if not ManagedGetTag(Handle, 9, Info, 8) then Exit;
+    Result := SafeDataReparseTag(Info.Tag);
+  finally
+    ManagedCloseHandle(Handle);
+  end;
+end;
 
 function TakeLiteral(const Text, Expected: String; var Offset: Integer): Boolean;
 begin
@@ -201,7 +235,8 @@ begin
     Attributes := ManagedAttributes(Parent);
     if Attributes = $FFFFFFFF then
       if (DLLGetLastError <> 2) and (DLLGetLastError <> 3) then Exit;
-    if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then Exit;
+    if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then
+      if not ManagedSafeReparse(Parent) then Exit;
     if CompareText(Parent, Name) <> 0 then
       if FileExists(Parent) then Exit;
     if CompareText(Parent, ExpandConstant('{app}')) = 0 then Break;

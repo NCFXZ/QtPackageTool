@@ -144,6 +144,27 @@ class UiAndSessionTests(unittest.TestCase):
                 window.open_build_folder()
             startfile.assert_called_once_with(data_dir, "explore")
 
+    def test_package_format_and_build_files_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._create_window(folder)
+            settings = window.ui.qt_package_settings
+            settings.set_package_format("inno")
+            settings.package_name_edit.setText("Viewer")
+            settings.package_version_edit.setText("2.1.0")
+            settings.set_build_files(True, False)
+            window.ui.preferences.select_idle_warning(600)
+            window.save_session()
+
+            reopened = self._create_window(folder)
+            restored = reopened._build_options()
+            self.assertEqual(
+                (restored.output_format, restored.package_name, restored.package_version, restored.keep_failed),
+                ("inno", "Viewer", "2.1.0", False),
+            )
+            self.assertEqual(restored.idle_warning_seconds, 600)
+            self.assertEqual(reopened.ui.qt_package_settings.build_files(), (True, False))
+            self.assertFalse(reopened.ui.qt_package_settings.package_details_card.isHidden())
+
     def test_handles_missing_primary_screen_and_missing_kit_version(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

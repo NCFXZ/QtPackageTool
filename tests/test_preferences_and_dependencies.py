@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QByteArray, QCoreApplication, QLocale, QMimeData, QSettings, QUrl
+from PyQt6.QtCore import QByteArray, QLocale, QMimeData, QSettings, QUrl
 from PyQt6.QtWidgets import QApplication
 from qfluentwidgets import FluentIcon, FluentIconBase, Theme
 
@@ -57,6 +57,20 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(reopened.language, "en")
             self.assertEqual(reopened.theme, "dark")
             self.assertEqual(tr("Settings"), "Settings")
+
+    def test_no_output_reminder_is_an_application_preference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ini = str(Path(folder) / "settings.ini")
+            preferences = AppPreferences(ROOT / "resource", QSettings(ini, QSettings.Format.IniFormat), QLocale("en"))
+            self.assertEqual(preferences.idle_warning, 120)
+            preferences.select_idle_warning(300)
+            preferences.select_idle_warning(7)  # Not one of the offered choices.
+            reopened = AppPreferences(ROOT / "resource", QSettings(ini, QSettings.Format.IniFormat), QLocale("en"))
+            self.assertEqual(reopened.idle_warning, 300)
+            storage = QSettings(ini, QSettings.Format.IniFormat)
+            storage.setValue("build/idleWarning", "-5")
+            storage.sync()
+            self.assertEqual(AppPreferences(ROOT / "resource", storage, QLocale("en")).idle_warning, 120)
 
 
     def test_project_session_and_window_geometry(self):

@@ -13,6 +13,7 @@ from PyQt6.QtCore import QObject, QStandardPaths, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app.metadata import APP_VERSION, RELEASE_API_URL
+from build.paths import is_safe_reparse_info
 from .eligibility import delta_runtime_available
 from .models import Asset, HELPER_NAME, MANIFEST_NAME, Release, allowed_download_url, https_host, parse_release, version_tuple
 
@@ -290,7 +291,7 @@ class UpdateService(QObject):
         asset = self._selected_asset
         try:
             info = self._installer.lstat()
-            if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000 or info.st_size != asset.size:
+            if not stat.S_ISREG(info.st_mode) or not is_safe_reparse_info(info) or info.st_size != asset.size:
                 raise ValueError
             digest = hashlib.sha256()
             with self._installer.open("rb") as stream:

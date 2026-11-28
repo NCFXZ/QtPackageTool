@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 import winreg
 import zipfile
 
@@ -25,6 +26,30 @@ MANIFEST = "QtPackageTool-files.json"
 REFERENCES = ("System.Web.Extensions.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll", "System.Windows.Forms.dll")
 INSTALLER = "QtPackageTool-Setup-x64.exe"
 HELPER = "QtPackageTool.Updater.exe"
+
+
+def acceptance_versions(base: dict, target: dict) -> tuple[str, str]:
+    """Read the real release pair from strict manifests, never fixed QA versions."""
+    sys.path.insert(0, str(ROOT / "packaging"))
+    from delta import version_tuple
+    base_version, target_version = base["version"], target["version"]
+    if version_tuple(target_version) <= version_tuple(base_version):
+        raise ValueError("Real installed acceptance requires a strictly newer target release.")
+    return base_version, target_version
+
+
+def require_pe_version(path: Path, version: str) -> None:
+    """Match both numeric Windows version resources to the selected manifest."""
+    import win32api
+    sys.path.insert(0, str(ROOT / "packaging"))
+    from delta import version_tuple
+    expected = (*version_tuple(version), 0)
+    info = win32api.GetFileVersionInfo(str(path), "\\")
+    for field in ("FileVersion", "ProductVersion"):
+        high, low = info[field + "MS"], info[field + "LS"]
+        actual = (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+        if actual != expected:
+            raise ValueError(f"{path.name} {field} {actual} differs from release {version}.")
 
 
 def sha(path: Path) -> str:
@@ -153,7 +178,7 @@ def installed_checks(work: Path, base_setup: Path, base_manifest: Path, target_b
     import delta
     from verify_delta import UNINSTALL, SETTINGS, close_own_failure_dialog, restore, snapshot
     sys.path.insert(0, str(ROOT / "src"))
-    from app.installer import launch_delta_update
+    from app import installer as source_installer
     from app.updates.models import Asset, Release
 
     try:
@@ -164,12 +189,16 @@ def installed_checks(work: Path, base_setup: Path, base_manifest: Path, target_b
     else:
         running.Close()
         raise RuntimeError("Close Qt Package Tool before reserving the installer QA window.")
+    if snapshot(UNINSTALL) is not None:
+        raise RuntimeError("An existing application registration must not be replaced by real update acceptance.")
     base = delta.load_manifest(base_manifest)
     target = delta.load_manifest(target_bundle / MANIFEST)
-    if base["version"] != "1.0.0" or target["version"] != "1.0.1":
-        raise ValueError("This local acceptance requires the exact 1.0.0 baseline and an unpublished real 1.0.1 bundle.")
-    if delta.encode_manifest(delta.create_manifest(target_bundle, "1.0.1")) != (target_bundle / MANIFEST).read_bytes():
+    base_version, target_version = acceptance_versions(base, target)
+    if delta.encode_manifest(delta.create_manifest(target_bundle, target_version)) != (target_bundle / MANIFEST).read_bytes():
         raise ValueError("The supplied real target bundle differs from its recorded manifest.")
+    require_pe_version(base_setup, base_version)
+    require_pe_version(target_bundle / "QtPackageTool.exe", target_version)
+    require_pe_version(target_bundle / HELPER, target_version)
     qt_application = QCoreApplication.instance() or QCoreApplication([])
     ctypes.windll.kernel32.QueryFullProcessImageNameW.argtypes = (
         ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong))
@@ -282,9 +311,9 @@ class UiReader { [STAThread] static int Main(string[] args) {
     extra = bundle / "qa-only/update-marker.txt"
     extra.parent.mkdir()
     extra.write_bytes(b"Unpublished local Qt update acceptance payload\n")
-    target_manifest = delta.write_manifest(bundle, "1.0.1")
+    target_manifest = delta.write_manifest(bundle, target_version)
     values = runpy.run_path(str(ROOT / "src/app/metadata.py"))
-    values["APP_VERSION"] = "1.0.1"
+    values["APP_VERSION"] = target_version
     output = work / "installers"
     output.mkdir()
     full = delta.compile_installer(bundle, values, iscc, output)
@@ -341,6 +370,7 @@ class PartialInstaller { static int Main(string[] args) {
         run([base_setup, "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS", "/RESTARTAPP=0", f"/DIR={install}", f"/LOG={case / 'baseline-install.log'}"])
         active_install = install
         assert (install / MANIFEST).read_bytes() == base_manifest.read_bytes()
+        require_pe_version(install / "QtPackageTool.exe", base_version)
         user_file = install / "user-owned.txt"
         user_file.write_bytes(b"preserve unrelated user file")
         if conflict:
@@ -350,7 +380,7 @@ class PartialInstaller { static int Main(string[] args) {
         registration = snapshot(UNINSTALL)
         unins = {p.name: sha(p) for p in install.glob("unins*") if p.is_file()}
         old = subprocess.Popen([str(install / "QtPackageTool.exe")], cwd=install, env=env)
-        about(old.pid, "1.0.0", case, "baseline-about")
+        about(old.pid, base_version, case, "baseline-about")
         downloaded = cache / archive.name
         if partial_delta:
             with zipfile.ZipFile(downloaded, "w", compression=zipfile.ZIP_STORED) as stream:
@@ -366,8 +396,8 @@ class PartialInstaller { static int Main(string[] args) {
         selected_full = partial if partial_full else full
         shutil.copyfile(selected_full, cache / INSTALLER)
         shutil.copyfile(target_manifest, cache / MANIFEST)
-        url = "https://github.com/NCFXZ/QtPackageTool/releases/download/v1.0.1/"
-        release = Release("1.0.1", "Local acceptance only", url + INSTALLER, selected_full.stat().st_size, sha(selected_full),
+        url = f"https://github.com/NCFXZ/QtPackageTool/releases/download/v{target_version}/"
+        release = Release(target_version, "Local acceptance only", url + INSTALLER, selected_full.stat().st_size, sha(selected_full),
                           Asset(downloaded.name, url + downloaded.name, expected_size, expected_hash),
                           Asset(MANIFEST, url + MANIFEST, target_manifest.stat().st_size, sha(target_manifest)))
         inherited = {key: os.environ.get(key) for key in set(env) | set(os.environ)}
@@ -375,7 +405,11 @@ class PartialInstaller { static int Main(string[] args) {
             # The detached product worker must inherit the same isolated logs and system PATH as its Qt GUI.
             os.environ.clear()
             os.environ.update(env)
-            assert launch_delta_update(downloaded, release, install, old.pid)
+            # This acceptance host is the new source tree, not the old GUI.
+            # Emulate only the old handoff's installed-version constant; all
+            # updater hashes, processes and compiled GUI exits remain real.
+            with patch.object(source_installer, "APP_VERSION", base_version):
+                assert source_installer.launch_delta_update(downloaded, release, install, old.pid)
         finally:
             os.environ.clear()
             os.environ.update({key: value for key, value in inherited.items() if value is not None})
@@ -460,7 +494,9 @@ class PartialInstaller { static int Main(string[] args) {
             assert len(candidates) == 1, candidates
             new_pid = candidates[0]
             assert result["mode"] == ("full" if corrupt or partial_delta or lock else "delta")
-        about(new_pid, "1.0.0" if expected_failure else "1.0.1", case, "result-about")
+        result_version = base_version if expected_failure else target_version
+        require_pe_version(install / "QtPackageTool.exe", result_version)
+        about(new_pid, result_version, case, "result-about")
         close(new_pid)
         settings.sync()
         for key, expected in {"realUpdateAcceptance": "preserve settings", "language": "en", "theme": "light", "build/jobs": 4}.items():
@@ -481,7 +517,7 @@ class PartialInstaller { static int Main(string[] args) {
         for record in cache.iterdir():
             if record.is_file() and record.suffix in (".json", ".log"):
                 shutil.copyfile(record, evidence / record.name)
-        checks.append({"case": name, "result": result, "gui_version": "1.0.0" if expected_failure else "1.0.1",
+        checks.append({"case": name, "result": result, "gui_version": result_version,
                        "settings_preserved": True, "normal_close": True, "uninstall": True})
         (work / "checks.json").write_text(json.dumps(checks, indent=2), encoding="utf-8")
         print("PASS:", name, flush=True)
@@ -520,16 +556,20 @@ class PartialInstaller { static int Main(string[] args) {
             else:
                 shortcut.parent.mkdir(parents=True, exist_ok=True)
                 shortcut.write_bytes(saved)
-        summary = {"checks": checks, "baseline_installer_sha256": sha(base_setup), "baseline_manifest_sha256": sha(base_manifest),
+        summary = {"checks": checks, "base_version": base_version, "target_version": target_version,
+                   "baseline_installer_sha256": sha(base_setup), "baseline_manifest_sha256": sha(base_manifest),
+                   "baseline_helper_sha256": next(entry["sha256"] for entry in base["files"] if entry["path"] == HELPER),
                    "target_executable_sha256": sha(bundle / "QtPackageTool.exe"), "target_manifest_sha256": sha(target_manifest),
+                   "target_helper_sha256": sha(bundle / HELPER),
                    "helper_source_sha256": sha(ROOT / "packaging/updater/Program.cs"), "user_registry_restored": True,
                    "cleanup_error": cleanup_error, "native_fixture_root": str(owned_root),
                    "host_python": sys.version, "host_expat": __import__("pyexpat").EXPAT_VERSION,
                    "target_build_record": json.loads((target_bundle.parent / "standalone-build.json").read_text(encoding="utf-8"))
                        if (target_bundle.parent / "standalone-build.json").is_file() else None,
-                   "scope": {"binaries": "Real Nuitka QtPackageTool 1.0.0 and unpublished 1.0.1; target has one harmless QA-owned added file",
-                             "handoff": "Production launch_delta_update called by the source acceptance host; normal compiled GUI exit and actual installed helper",
-                             "network": "Preseeded fixed-name full/manifest cache verified by production hashes; no live 1.0.1 GitHub release",
+                   "scope": {"binaries": f"Real Nuitka QtPackageTool {base_version} and {target_version}; target has one harmless QA-owned added file",
+                             "handoff": "Production source launch_delta_update with APP_VERSION patched only to the base manifest version; not an old-GUI update-button click; normal compiled GUI exit and actual installed helper",
+                             "worker": "The handoff copies the actual installed baseline helper; helper_source_sha256 identifies the current QA source tree, not the old worker source",
+                             "network": "Preseeded fixed-name full/manifest cache verified by production hashes; no live QA GitHub release",
                              "faults": "Corrupt ZIP, actual Windows EXE lock, and controlled failing installer replacing only test payload"}}
         (work / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         print("User state restored; evidence:", work, flush=True)

@@ -48,7 +48,7 @@ class SecurityBoundaryTests(unittest.TestCase):
 
     def test_nested_release_json_fails_cleanly_and_a_later_check_recovers(self):
         manager = FakeManager()
-        service = UpdateService(manager=manager, cache_dir=self.root)
+        service = UpdateService(manager=manager, cache_dir=self.root, current_version="1.0.0")
         self.addCleanup(service.cancel)
         service.check()
         reply = manager.replies[-1]

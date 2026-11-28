@@ -32,10 +32,17 @@ def check_catalog() -> dict:
         assert translation is not None and translation.get("type") not in ("unfinished", "vanished", "obsolete"), source
         target = "".join(translation.itertext()).strip()
         assert target, source
-        fields = lambda text: sorted(field for _, field, _, _ in formatter.parse(text) if field is not None)
+        fields = lambda text: sorted((field, spec, conversion or "")
+                                     for _, field, spec, conversion in formatter.parse(text) if field is not None)
         assert fields(source) == fields(target), f"Translation placeholders differ: {source}"
-        assert re.findall(r"%\d+", source) == re.findall(r"%\d+", target), source
+        assert sorted(re.findall(r"%\d+", source)) == sorted(re.findall(r"%\d+", target)), source
         catalog[source] = target
+    from PyQt6.QtCore import QTranslator
+    compiled = QTranslator()
+    assert compiled.load(str(ROOT / "resource/i18n/zh_CN.qm")), "Could not load the compiled application translation"
+    stale = [source for source, target in catalog.items()
+             if compiled.translate("QtPackageTool", source) != target]
+    assert not stale, f"Compiled translations differ from the source catalog: {stale}"
     literal_sources = set()
     for path in (ROOT / "src").rglob("*.py"):
         for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
@@ -48,29 +55,45 @@ def check_catalog() -> dict:
             if isinstance(source, ast.Constant) and isinstance(source.value, str):
                 literal_sources.add(source.value)
     missing = literal_sources - catalog.keys()
+    import sys
+    sys.path.insert(0, str(ROOT / "src"))
+    from app.localization import ERROR_FIELDS, ERROR_PATTERNS, ERROR_PREFIXES
+    indirect = {*ERROR_FIELDS.values(), *(template for _, template in ERROR_PATTERNS), *ERROR_PREFIXES.values()}
+    # Release parsing errors reach the UI through tr(variable), not a literal call.
+    update_tree = ast.parse((ROOT / "src/app/updates/models.py").read_text(encoding="utf-8"))
+    for node in ast.walk(update_tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+            value = node.exc.args[0]
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                indirect.add(value.value)
+    missing |= indirect - catalog.keys()
     assert not missing, f"Uncatalogued translation sources: {sorted(missing)}"
-    return {"messages": len(catalog), "literal_sources": len(literal_sources), "missing": []}
+    return {"messages": len(catalog), "compiled_matches": len(catalog), "literal_sources": len(literal_sources),
+            "indirect_sources": len(indirect), "missing": []}
 
 
 def worker(scale: str, output: Path) -> dict:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_SCALE_FACTOR"] = scale
     sys.path.insert(0, str(ROOT / "src"))
-    from PyQt6.QtCore import QLocale, QPoint, QSettings
+    from PyQt6.QtCore import QAbstractAnimation, QLocale, QPoint, QSettings
     from PyQt6.QtGui import QColor, QFontDatabase, QImage, QPainter
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QAbstractButton, QAbstractScrollArea, QLabel, QLineEdit, QTableWidget, QWidget
-    from qfluentwidgets import SimpleCardWidget
+    from qfluentwidgets import ComboBox, HyperlinkButton, SimpleCardWidget
     from app.preferences import AppPreferences
     from app.runtime import RESOURCE_DIR
+    from app.metadata import APP_VERSION
     from UI.ui_main import MainUI
-    from UI.ui_layout_settings import ElidedLabel
+    from UI.ui_layout_settings import ElidedLabel, ElidedCaptionLabel
+    from UI import ui_layout_settings as ls
 
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
     for font in ("segoeui.ttf", "msyh.ttc"):
         assert QFontDatabase.addApplicationFont(str(Path(os.environ["SystemRoot"]) / "Fonts" / font)) >= 0
-    report = {"scale": scale, "actual_dpr": app.primaryScreen().devicePixelRatio(), "layouts": [], "states": [], "screenshots": []}
+    report = {"version": APP_VERSION, "scale": scale, "actual_dpr": app.primaryScreen().devicePixelRatio(),
+              "layouts": [], "states": [], "screenshots": []}
     assert abs(report["actual_dpr"] - float(scale)) < .01
     cjk = re.compile(r"[\u3400-\u9fff]")
 
@@ -97,6 +120,7 @@ def worker(scale: str, output: Path) -> dict:
     with tempfile.TemporaryDirectory(dir=output) as folder:
         prefs = AppPreferences(RESOURCE_DIR, QSettings(str(Path(folder) / "ui.ini"), QSettings.Format.IniFormat), QLocale("en"))
         window = MainUI(prefs)
+        assert APP_VERSION in texts(window.about_ui), "The About page does not show the application version"
         window.stackedWidget.setAnimationEnabled(False)
         window.show()
         pages = (window.qt_package_settings, window.qt_package_project, window.preferences_ui, window.about_ui)
@@ -110,21 +134,42 @@ def worker(scale: str, output: Path) -> dict:
                         window.switchTo(page)
                         window.navigationInterface.setCurrentItem(page.objectName())
                         QTest.qWait(35)
+                        # A static screenshot must also finish the separate
+                        # 600ms navigation indicator, not only page entrance.
+                        for animation in window.navigationInterface.findChildren(QAbstractAnimation):
+                            if animation.state() == QAbstractAnimation.State.Running and animation.totalDuration() >= 0:
+                                animation.setCurrentTime(animation.totalDuration())
+                        app.processEvents()
+                        assert window.stackedWidget.currentWidget() is page
+                        selected = [candidate.objectName() for candidate in pages
+                                    if window.navigationInterface.widget(candidate.objectName()).isSelected]
+                        assert selected == [page.objectName()], selected
                         failures = []
                         for scroll in page.findChildren(QAbstractScrollArea):
                             if scroll.isVisible() and scroll.horizontalScrollBar().maximum() != 0:
                                 failures.append(f"horizontal scroll: {type(scroll).__name__}")
                         for label in page.findChildren(QLabel):
-                            if not label.isVisible() or not label.text() or label.wordWrap() or isinstance(label, ElidedLabel):
+                            if not label.isVisible() or not label.text() or isinstance(label, (ElidedLabel, ElidedCaptionLabel)):
                                 continue
-                            if label.width() + 1 < label.minimumSizeHint().width():
+                            if label.wordWrap() and label.heightForWidth(label.width()) > label.height() + 2:
+                                failures.append(f"clipped wrapped label: {label.text()!r}")
+                            elif not label.wordWrap() and label.width() + 1 < label.minimumSizeHint().width():
                                 failures.append(f"clipped label: {label.text()!r} width={label.width()} needed={label.minimumSizeHint().width()}")
                         for button in page.findChildren(QAbstractButton):
                             if button.isVisible() and button.text():
-                                if button.fontMetrics().horizontalAdvance(button.text()) > button.width():
+                                if isinstance(button, ComboBox):
+                                    continue
+                                needed = button.fontMetrics().horizontalAdvance(button.text())
+                                if not button.icon().isNull():
+                                    needed += button.iconSize().width() + ls.ACTION_ICON_SPACING
+                                if not isinstance(button, HyperlinkButton):
+                                    needed += ls.ACTION_HORIZONTAL_PADDING
+                                if needed > button.width() + 1:
                                     failures.append(f"clipped action: {button.text()!r}")
                         groups = {}
                         for card in page.findChildren(SimpleCardWidget):
+                            if not card.isVisibleTo(page):
+                                continue
                             groups.setdefault(card.parentWidget(), []).append((card.x(), card.width()))
                         for rects in groups.values():
                             if len(rects) > 1 and len(set(rects)) > 1:

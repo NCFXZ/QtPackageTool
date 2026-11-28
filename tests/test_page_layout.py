@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QLocale, QSettings, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication
-from qfluentwidgets import PrimaryPushButton, ThemeColor, setThemeColor, themeColor
+from qfluentwidgets import PrimaryPushButton, ThemeColor, qconfig, setThemeColor, themeColor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from app.preferences import AppPreferences
 import UI.ui_layout_settings as ls
 from UI.ui_about import AboutUI
-from UI.ui_main import MainUI
+from UI.ui_main import MainUI, system_accent_color
 from UI.ui_package_project import QtPackageProjectUI
 from UI.ui_package_settings import QtPackageSettingsUI
 
@@ -131,12 +131,89 @@ class PageLayoutTests(unittest.TestCase):
         self.assertTrue(page.package_toggle_button.isEnabled())
         self.assertEqual(len(requested), 2)
 
-    def test_missing_summary_values_use_the_caution_colour(self):
+    def test_card_actions_share_one_column_width_without_truncating_text(self):
+        page = self._show(QtPackageSettingsUI())
+        controls = [*page._action_column, page.build_combo_box, page.package_version_edit]
+        self.assertEqual(len({control.width() for control in controls}), 1)
+        width = page.project_button.width()
+        self.assertGreaterEqual(width, ls.ACTION_WIDTH)
+        for button in page._action_column:
+            if hasattr(button, "itemText"):
+                texts = [button.itemText(index) for index in range(button.count())]
+                needed = max(button.fontMetrics().horizontalAdvance(text) for text in texts) + ls.COMBO_HORIZONTAL_PADDING
+            else:
+                needed = ls.action_button_width(button)
+            self.assertLessEqual(needed, width, button.text())
+
+    def test_build_file_choice_maps_to_success_and_failure_cleanup(self):
+        page = self._show(QtPackageSettingsUI())
+        for clean, keep_failed, expected in ((False, True, (False, True)), (True, True, (True, True)),
+                                             (True, False, (True, False)), (False, False, (False, True))):
+            page.set_build_files(clean, keep_failed)
+            self.assertEqual(page.build_files(), expected)
+            self.assertTrue(page.build_files_caption.text())
+
+    def test_package_details_appear_only_for_archives_and_installers(self):
+        page = self._show(QtPackageSettingsUI())
+        self.assertEqual(page.package_format(), "folder")
+        self.assertFalse(page.package_details_card.isVisible())
+        for value in ("zip", "inno"):
+            page.set_package_format(value)
+            self.assertTrue(page.package_details_card.isVisible())
+        self.assertIn("Inno Setup", page.format_caption.text())
+        page.set_package_format("folder")
+        self.assertFalse(page.package_details_card.isVisible())
+
+    def test_environment_check_sits_beside_start_with_the_same_width(self):
+        page = self._show(QtPackageProjectUI())
+        requested = []
+        page.environment_check_requested.connect(lambda: requested.append(True))
+        page.check_button.click()
+        self.assertEqual(requested, [True])
+        self.assertEqual(page.check_button.width(), page.package_start_button.width())
+        check, start = (button.mapTo(page, button.rect().center()) for button in (page.check_button, page.package_start_button))
+        self.assertEqual(check.y(), start.y())
+        self.assertLess(check.x(), start.x())
+
+    def test_summary_shows_packaging_kind_and_format(self):
+        page = self._show(QtPackageProjectUI())
+        page.set_build_summary(mode="Release", kind="Deploy Existing EXE", output="C:/out", format="ZIP Archive")
+        self.assertEqual(page._summary_labels["mode"].text(), "Deploy Existing EXE · Release")
+        self.assertEqual(page._summary_labels["output"].text(), "ZIP Archive · C:/out")
+        page.set_build_summary(output="")
+        self.assertEqual(page._summary_labels["output"].text(), "Not selected")
+
+    def test_missing_summary_values_use_the_theme_colour(self):
+        original = QColor(themeColor())
+        self.addCleanup(setThemeColor, original)
         page = self._show(QtPackageProjectUI())
         output = page._summary_labels["output"]
-        self.assertEqual(output.lightColor.name(), ls.CAUTION_TEXT_LIGHT)
+        self.assertEqual(output.lightColor.name(), ThemeColor.PRIMARY.color().name())
+        setThemeColor("#107c10")
+        self.assertEqual(output.lightColor.name(), ThemeColor.PRIMARY.color().name())
         page.set_build_summary(output="C:/out")
         self.assertEqual(output.lightColor.name(), ls.DEFAULT_TEXT_LIGHT)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows accent palette")
+    def test_theme_colour_follows_the_windows_accent_palette(self):
+        original = QColor(qconfig.get(qconfig.themeColor))
+        self.addCleanup(setThemeColor, original)
+        # Light3, Light2, Light1, Accent, Dark1, Dark2, Dark3 and an unused entry, each RGBA.
+        palette = bytes((1, 1, 1, 255) * 3 + (0x85, 0x71, 0x58, 255) + (0x6d, 0x58, 0x45, 255) + (2, 2, 2, 255) * 3)
+        with patch("winreg.OpenKey"), patch("winreg.QueryValueEx", return_value=(palette, 3)):
+            self.assertEqual(system_accent_color(dark=False).name(), "#6d5845")
+            self.assertEqual(system_accent_color(dark=True).name(), "#857158")
+            # Settings buttons use the darker shade on light backgrounds; QFluentWidgets lightens the accent on dark ones.
+            with patch("UI.ui_main.isDarkTheme", return_value=False):
+                MainUI.apply_accent_color(None)
+            # The stored accent is independent of the global theme's derived,
+            # lightened primary color, which other GUI tests may have changed.
+            self.assertEqual(qconfig.get(qconfig.themeColor).name(), "#6d5845")
+            with patch("UI.ui_main.isDarkTheme", return_value=True):
+                MainUI.apply_accent_color(None)
+            self.assertEqual(qconfig.get(qconfig.themeColor).name(), "#857158")
+        with patch("winreg.OpenKey", side_effect=OSError):
+            self.assertTrue(system_accent_color(dark=False).isValid())
 
     def test_log_export_copy_clear_and_write_failure(self):
         page = self._show(QtPackageProjectUI())

@@ -12,6 +12,7 @@ from PyQt6.QtCore import QProcess
 from app.metadata import APP_VERSION, FILE_MANIFEST_NAME, UPDATER_NAME
 from app.localization import tr
 from app.updates.eligibility import delta_runtime_available
+from build.paths import entry_status
 
 
 def launch_installer(installer: Path, app_dir: Path, process_id: int) -> bool:
@@ -32,13 +33,11 @@ def launch_delta_update(archive: Path, release, app_dir: Path, process_id: int) 
     if work == app_dir or work.is_relative_to(app_dir):
         raise ValueError("The update helper must run outside the installed application.")
     for parent in (work, *work.parents, app_dir, *app_dir.parents):
-        if parent.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError("An update directory cannot be a reparse point.")
+        entry_status(parent)
     manifest_path = app_dir / FILE_MANIFEST_NAME
-    manifest_info = manifest_path.lstat()
+    manifest_info = entry_status(manifest_path)
     if (
-        not stat.S_ISREG(manifest_info.st_mode)
-        or manifest_info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        manifest_info is None or not stat.S_ISREG(manifest_info.st_mode)
         or manifest_info.st_size > 1024 * 1024
     ):
         raise ValueError("The installed file manifest is invalid.")
@@ -56,8 +55,8 @@ def launch_delta_update(archive: Path, release, app_dir: Path, process_id: int) 
     if len(matches) != 1 or release.delta is None or getattr(release, "file_manifest", None) is None:
         raise ValueError("The incremental update helper is unavailable.")
     helper_source = app_dir / UPDATER_NAME
-    info = helper_source.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+    info = entry_status(helper_source)
+    if info is None or not stat.S_ISREG(info.st_mode):
         raise ValueError("The incremental update helper is invalid.")
     helper = work / UPDATER_NAME
     plan_path = work / "update-plan.json"

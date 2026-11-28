@@ -3,7 +3,8 @@
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QWidget
 
-from app.localization import load_translators, preferred_language, tr
+# Explicit aliases keep the previous UI imports available to callers.
+from app.localization import load_translators as load_translators, preferred_language as preferred_language, tr as tr
 
 
 class LocalizedPage(QWidget):
